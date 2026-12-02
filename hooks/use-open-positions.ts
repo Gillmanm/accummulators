@@ -15,6 +15,11 @@ export interface OpenPosition {
   underlying_symbol: string;
   /** The proposal_open_contract schema allows null here. */
   barrier: string | null | undefined;
+  /** Absolute accumulator barrier bounds supplied by proposal_open_contract. */
+  high_barrier?: string;
+  low_barrier?: string;
+  /** Current live spot when included in proposal_open_contract updates. */
+  current_spot?: number;
   currency: string;
   date_start: number;
   date_expiry: number;

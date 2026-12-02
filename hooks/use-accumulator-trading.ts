@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useBuy } from '@deriv/core';
 import type {
   DerivWS,
@@ -74,6 +74,86 @@ export function useAccumulatorTrading({ ws, isConnected, isExhausted, isAuthenti
   const [growthRate, setGrowthRate] = useState<GrowthRate>(0.01);
   const [stake, setStake] = useState<string>('10');
   const [takeProfit, setTakeProfit] = useState<string>('');
+
+  // Automatic accumulator protection: trail behind the best favourable spot
+  // by 20% of the original barrier width, while retaining both hard barriers.
+  // Closing is guarded per contract so a stream of ticks cannot send duplicate sells.
+  const trailingByContract = useRef<Map<number, {
+    entry: number;
+    direction: 1 | -1 | null;
+    extreme: number;
+  }>>(new Map());
+  const autoClosingContracts = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    if (!tradingIsConnected || !isAuthenticated) return;
+
+    const activeIds = new Set<number>();
+    for (const position of openPositions) {
+      if (position.contract_type !== 'ACCU' || position.status !== 'open') continue;
+      activeIds.add(position.contract_id);
+
+      const high = Number(position.high_barrier);
+      const low = Number(position.low_barrier);
+      const entry = Number(position.entry_spot);
+      const latestTick = position.tick_stream?.[position.tick_stream.length - 1]?.tick;
+      const current = Number(position.current_spot ?? latestTick);
+
+      // Never guess a barrier or entry price: protection is armed only when
+      // Deriv supplies both absolute barriers and a valid live spot.
+      if (
+        !position.is_valid_to_sell ||
+        !Number.isFinite(high) ||
+        !Number.isFinite(low) ||
+        high <= low ||
+        !Number.isFinite(entry) ||
+        !Number.isFinite(current)
+      ) continue;
+
+      let state = trailingByContract.current.get(position.contract_id);
+      if (!state) {
+        state = { entry, direction: null, extreme: entry };
+        trailingByContract.current.set(position.contract_id, state);
+      }
+
+      if (state.direction === null && current !== state.entry) {
+        state.direction = current > state.entry ? 1 : -1;
+        state.extreme = current;
+      } else if (state.direction === 1 && current > state.extreme) {
+        state.extreme = current;
+      } else if (state.direction === -1 && current < state.extreme) {
+        state.extreme = current;
+      }
+
+      const trailingDistance = (high - low) * 0.2;
+      const trailingStop = state.direction === 1
+        ? state.extreme - trailingDistance
+        : state.direction === -1
+          ? state.extreme + trailingDistance
+          : null;
+      const barrierTouched = current >= high || current <= low;
+      const trailingTouched = trailingStop !== null && (
+        (state.direction === 1 && current <= trailingStop) ||
+        (state.direction === -1 && current >= trailingStop)
+      );
+
+      if (
+        (barrierTouched || trailingTouched) &&
+        !autoClosingContracts.current.has(position.contract_id)
+      ) {
+        autoClosingContracts.current.add(position.contract_id);
+        void sellContract(position.contract_id, position.bid_price);
+      }
+    }
+
+    // Release memory after Deriv removes a closed contract from the open list.
+    for (const id of trailingByContract.current.keys()) {
+      if (!activeIds.has(id)) {
+        trailingByContract.current.delete(id);
+        autoClosingContracts.current.delete(id);
+      }
+    }
+  }, [openPositions, tradingIsConnected, isAuthenticated, sellContract]);
 
   // Extract growth_rate_range from the ACCU contract in contracts_for response
   const growthRateOptions = useMemo(() => {

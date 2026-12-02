@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useCallback } from 'react';
+import { useEffect, useCallback, useMemo } from 'react';
 import { toast } from 'sonner';
 import { useActiveSymbols, useTicks } from '@deriv/core';
 import type { DerivWS, ActiveSymbol, Tick, DurationLimits, ContractInfo } from '@deriv/core';
@@ -83,6 +83,30 @@ export function useBaseTrading({
     isLoading: symbolsLoading,
   } = useActiveSymbols(ws, isConnected, contractTypes);
 
+
+  // This app is intentionally restricted to the standard (non-1s)
+  // Volatility 10/25/50/75/100 markets.
+  const allowedAccumulatorSymbols = useMemo(
+    () => new Set(['R_10', 'R_25', 'R_50', 'R_75', 'R_100']),
+    []
+  );
+  const supportedSymbols = useMemo(
+    () => symbols.filter((symbol) => allowedAccumulatorSymbols.has(symbol.underlying_symbol)),
+    [symbols, allowedAccumulatorSymbols]
+  );
+
+  useEffect(() => {
+    if (
+      supportedSymbols.length > 0 &&
+      (!activeSymbol || !allowedAccumulatorSymbols.has(activeSymbol.underlying_symbol))
+    ) {
+      selectSymbol(supportedSymbols[0].underlying_symbol);
+    }
+  }, [supportedSymbols, activeSymbol, selectSymbol, allowedAccumulatorSymbols]);
+
+  const selectedSupportedSymbol =
+    supportedSymbols.find((symbol) => symbol.underlying_symbol === activeSymbol?.underlying_symbol) ?? null;
+
   const { currentTick, prices, pipSize } = useTicks(ws, isConnected, activeSymbol);
 
   // Surface WS-level errors as toasts. Buy and sell errors are handled by
@@ -142,8 +166,8 @@ export function useBaseTrading({
     isConnected,
     isLoading: !isConnected || symbolsLoading,
     error: null,
-    symbols,
-    activeSymbol,
+    symbols: supportedSymbols,
+    activeSymbol: selectedSupportedSymbol,
     selectSymbol,
     currentTick,
     prices,
